@@ -2,11 +2,13 @@ package simplecsv
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"testing/iotest"
 )
 
 func TestCreateEmptyCsv(t *testing.T) {
@@ -181,6 +183,10 @@ func runBOMStrippingTests(t *testing.T, read func(string) (SimpleCsv, error)) {
 			input: "\ufeffid,name\n1,Alice\n",
 			want:  SimpleCsv{{"id", "name"}, {"1", "Alice"}},
 		},
+		{name: "BomBeforeQuotedHeader",
+			input: "\ufeff\"last, first\",id\r\n\"Doe, Jane\",1\r\n",
+			want:  SimpleCsv{{"last, first", "id"}, {"Doe, Jane", "1"}},
+		},
 		{name: "NoBom",
 			input: "id,name\n1,Alice\n",
 			want:  SimpleCsv{{"id", "name"}, {"1", "Alice"}},
@@ -222,6 +228,29 @@ func runBOMStrippingTests(t *testing.T, read func(string) (SimpleCsv, error)) {
 				t.Errorf("read() = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestReadCsvPropagatesPrefixReadError(t *testing.T) {
+	readErr := errors.New("read failed")
+	if _, err := ReadCsv(iotest.ErrReader(readErr), ','); !errors.Is(err, readErr) {
+		t.Errorf("ReadCsv() error = %v, want %v", err, readErr)
+	}
+	if _, err := ReadCsvLimit(iotest.ErrReader(readErr), ',', 2, 10); !errors.Is(err, readErr) {
+		t.Errorf("ReadCsvLimit() error = %v, want %v", err, readErr)
+	}
+}
+
+func TestReadCsvLimitCountsBOMBeforeQuotedHeader(t *testing.T) {
+	const input = "\ufeff\"id\";name\n1;Alice\n"
+	size := int64(len(input))
+	got, err := ReadCsvLimit(iotest.OneByteReader(strings.NewReader(input)), ';', 2, size)
+	want := SimpleCsv{{"id", "name"}, {"1", "Alice"}}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("ReadCsvLimit() = %v, %v, want %v, nil", got, err, want)
+	}
+	if got, err := ReadCsvLimit(strings.NewReader(input), ';', 2, size-1); err == nil || got != nil {
+		t.Fatalf("ReadCsvLimit() = %v, %v, want nil and a byte-limit error", got, err)
 	}
 }
 

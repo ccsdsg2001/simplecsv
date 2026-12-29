@@ -1,6 +1,7 @@
 package simplecsv
 
 import (
+	"bufio"
 	"encoding/csv"
 	"fmt"
 	"io"
@@ -87,12 +88,10 @@ func ReadCsvFileComma(filename string, comma rune) (SimpleCsv, error) {
 // the start of the file) is stripped from the first cell of the first row, so
 // the first header is "id" and not "\ufeffid".
 func ReadCsv(r io.Reader, comma rune) (SimpleCsv, error) {
-	reader := csv.NewReader(r)
-	reader.Comma = comma
-	// FieldsPerRecord 0 (the encoding/csv default) records the field count of
-	// the first record and rejects any subsequent record with a different field
-	// count. Set it explicitly: ragged files are rejected, never accepted.
-	reader.FieldsPerRecord = 0
+	reader, err := newCSVReader(r, comma)
+	if err != nil {
+		return nil, err
+	}
 	allRecords, err := reader.ReadAll()
 	if err != nil {
 		return nil, fmt.Errorf("simplecsv: cannot parse csv: %w", err)
@@ -131,10 +130,10 @@ func ReadCsvLimit(r io.Reader, comma rune, maxRecords, maxBytes int64) (SimpleCs
 		input = byteLimit
 	}
 
-	reader := csv.NewReader(input)
-	reader.Comma = comma
-	// Keep the same uniform-width invariant as ReadCsv.
-	reader.FieldsPerRecord = 0
+	reader, err := newCSVReader(input, comma)
+	if err != nil {
+		return nil, err
+	}
 
 	records := make(SimpleCsv, 0)
 	for {
@@ -187,6 +186,25 @@ func ReadCsvLimit(r io.Reader, comma rune, maxRecords, maxBytes int64) (SimpleCs
 		return nil, fmt.Errorf("simplecsv: duplicate header names are not allowed: %v", records[0])
 	}
 	return records, nil
+}
+
+// A BOM before an opening quote makes encoding/csv treat the quote as
+// part of an unquoted field. Handle that prefix before parsing. Leave
+// unquoted inputs, including a BOM-only file, to stripBOM as before.
+func newCSVReader(r io.Reader, comma rune) (*csv.Reader, error) {
+	const bom = "\ufeff"
+	input := bufio.NewReader(r)
+	prefix, err := input.Peek(len(bom) + 1)
+	if err != nil && err != io.EOF {
+		return nil, fmt.Errorf("simplecsv: cannot read csv: %w", err)
+	}
+	if string(prefix) == bom+"\"" {
+		input.Discard(len(bom))
+	}
+	reader := csv.NewReader(input)
+	reader.Comma = comma
+	reader.FieldsPerRecord = 0 // Require each row to match the header width.
+	return reader, nil
 }
 
 // stripBOM removes a UTF-8 byte order mark from the first cell of the first
